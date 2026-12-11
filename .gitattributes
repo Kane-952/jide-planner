@@ -1,0 +1,4 @@
+* text=auto
+docs/assets/ocr/*.js -text
+*.gz binary
+*.png binary

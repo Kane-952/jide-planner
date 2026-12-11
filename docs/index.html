@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#143f38" />
+    <meta name="description" content="把聊天中的约定整理成可以确认、修改和追踪的日程与待办。" />
+    <title>记得 · 生活安排助手</title>
+    <link rel="icon" href="./mark.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="./style.css" />
+  </head>
+  <body>
+    <header class="top">
+      <div class="top-inner">
+        <a class="brand" href="#home" aria-label="记得首页"
+          ><span class="brand-mark"></span>记得<span class="brand-en" lang="en">JIDE</span></a
+        >
+        <nav aria-label="主导航">
+          <a href="#workspace">工作台</a
+          ><a href="#agenda">我的安排 <span id="nav-count">0</span></a>
+        </nav>
+      </div>
+    </header>
+    <main id="home">
+      <section class="hero" aria-labelledby="hero-title">
+        <div class="hero-copy">
+          <div class="today" id="today"></div>
+          <h1 id="hero-title">把聊天里的约定，<br /><em>记下来。</em></h1>
+          <p>整理时间、地点和答应要做的事。计划有变，也能接着改。</p>
+        </div>
+        <div class="art" aria-hidden="true">
+          <div class="art-grid"></div>
+          <div class="back-note"></div>
+          <div class="chat-sticker"><i></i><i></i><i></i></div>
+          <div class="calendar-paper">
+            <div class="binder"><b></b><b></b></div>
+            <div class="paper-line"></div>
+            <div class="paper-time"><s>18:30</s><strong>19:00</strong></div>
+            <div class="paper-place"><span></span> 南门见</div>
+          </div>
+          <div class="check-sticker">✓</div>
+        </div>
+      </section>
+      <div class="workspace" id="workspace">
+        <section class="panel input-panel" aria-labelledby="input-title">
+          <div class="panel-title">
+            <div>
+              <span class="section-icon" aria-hidden="true">“</span>
+              <h2 id="input-title">对话输入</h2>
+            </div>
+          </div>
+          <div class="modes" aria-label="输入方式">
+            <button data-mode="demo" aria-pressed="true">示例对话</button
+            ><button data-mode="text" aria-pressed="false">粘贴文字</button
+            ><button data-mode="image" aria-pressed="false">上传截图</button>
+          </div>
+          <div id="input-content"></div>
+          <div class="input-footer">
+            <span id="engine-label">本地规则解析</span
+            ><button class="primary" id="extract">提取安排</button>
+          </div>
+          <div class="message" id="input-status" role="status"></div>
+        </section>
+        <section class="panel draft-panel" aria-labelledby="draft-title">
+          <div class="panel-title">
+            <div>
+              <span class="section-icon paper-icon" aria-hidden="true"></span>
+              <h2 id="draft-title">确认草稿</h2>
+            </div>
+            <span class="meta" id="draft-count"></span>
+          </div>
+          <div id="draft"></div>
+        </section>
+      </div>
+      <section class="panel agenda" id="agenda" aria-labelledby="agenda-title">
+        <div class="panel-title">
+          <div>
+            <span class="section-icon agenda-icon" aria-hidden="true">✓</span>
+            <h2 id="agenda-title">我的安排</h2>
+          </div>
+          <span id="agenda-count" class="meta"></span>
+        </div>
+        <div id="saved"></div>
+      </section>
+    </main>
+    <footer><span>记得 JIDE</span><span>安排保存在当前浏览器</span></footer>
+    <div id="toast" class="toast" role="status"></div>
+    <script type="module" src="./app.js"></script>
+  </body>
+</html>
