@@ -1,599 +1,469 @@
-import { demos, demoText, isoDate, propose, applyDraft } from './engine.js';
+import { demos, demoText, isoDate, propose, applyDraft } from './engine.js?v=1.1';
+import { downloadCalendar } from './calendar.js';
+import { openAgenda, storageKey, changeRecord } from './agenda.js';
+import { draftView, agendaView, esc } from './views.js';
+import { recognize } from './ocr.js';
+
 const el = (id) => document.getElementById(id);
-const esc = (v) =>
-  String(v ?? '').replace(
-    /[&<>"']/g,
-    (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c],
-  );
-const key = 'jide.agenda.v1';
-function readRecords() {
-  const raw = localStorage.getItem(key);
-  return raw ? JSON.parse(raw) : [];
-}
-let records = readRecords(),
-  mode = 'demo',
+const agenda = openAgenda();
+const fields = { text: { value: '', date: isoDate() }, image: { value: '', date: isoDate() } };
+let mode = 'demo',
   sample = 'dinner',
-  input = '',
-  imageText = '',
-  imageUrl = '',
-  base = isoDate();
-let targetId = '',
-  draft = propose(demoText(sample), [], base),
+  hasModel = false;
+let draft,
   editing = false,
-  busy = false,
-  ocrBusy = false,
-  model = false;
-let toastTimer,
-  savedSource = '',
-  generation = 0;
-const fmtDate = (v) =>
-  v
-    ? new Intl.DateTimeFormat('zh-CN', { month: 'long', day: 'numeric', weekday: 'short' }).format(
-        new Date(v + 'T12:00:00'),
-      )
-    : '日期待定';
-const currentText = () =>
-  mode === 'demo' ? demoText(sample) : mode === 'text' ? input : imageText;
+  confirmation = '',
+  toastTimer;
+let extraction,
+  ocr,
+  imageUrl = '',
+  imageStatus = '在本机识别简体中文与英文，可在下方校对。';
+
 function notify(msg) {
   el('toast').textContent = msg;
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => (el('toast').textContent = ''), 2600);
+  toastTimer = setTimeout(() => (el('toast').textContent = ''), 3000);
 }
-function status(msg = '') {
-  el('input-status').textContent = msg;
+function status(message = '') {
+  el('input-status').textContent = message;
 }
-function disabledButtons() {
-  el('extract').disabled = busy || ocrBusy;
+function reveal(node) {
+  if (!node) return;
+  node.focus({ preventScroll: true });
+  const rect = node.getBoundingClientRect();
+  if (rect.top < 0 || rect.bottom > innerHeight) node.scrollIntoView({ block: 'start' });
+}
+function showDraft() {
+  reveal(document.querySelector('.draft-panel'));
+}
+function refreshActions() {
+  const demo = mode === 'demo';
+  const ready = demo && draft?.demo && draft.type === 'create';
+  el('engine-label').textContent = demo
+    ? '示例对话'
+    : hasModel
+      ? '本地服务 · 模型解析'
+      : '本地规则解析';
+  el('extract').disabled = !!extraction || (mode === 'image' && !!ocr);
+  el('extract').textContent = extraction ? '正在整理…' : ready ? '查看草稿' : '提取安排';
+  el('extract').className = demo ? 'minor' : 'primary';
+  document.querySelector('.input-footer').classList.toggle('preview-ready', !!ready);
+}
+function renderDraft() {
+  el('draft-count').textContent =
+    draft && ['create', 'update', 'cancel'].includes(draft.type) ? '等待确认' : '';
+  el('draft').innerHTML = draftView(draft, agenda.records, editing, confirmation);
+  refreshActions();
+}
+function setDraft(next, { edit = false, message = '' } = {}) {
+  draft = next;
+  editing = edit;
+  confirmation = message;
+  renderDraft();
 }
 function invalidate() {
-  generation++;
-  draft = null;
-  editing = false;
-  savedSource = '';
-  renderDraft();
+  extraction?.abort();
+  extraction = null;
   status();
+  setDraft(null);
 }
-function activate(next, clear = true) {
-  mode = next;
-  if (clear) {
-    targetId = '';
+function renderSaved() {
+  const active = agenda.records.filter((r) => r.active && r.kind === 'event').length;
+  const pending = agenda.records.flatMap((r) => r.tasks).filter((t) => !t.done).length;
+  el('nav-count').textContent = active + pending;
+  el('agenda-count').textContent = active + ' 项日程 · ' + pending + ' 项待办';
+  el('saved').innerHTML = agendaView(agenda.records);
+}
+function cardById(id) {
+  return Array.from(el('saved').querySelectorAll('[data-record]')).find(
+    (card) => card.dataset.record === id,
+  );
+}
+function sampleDraft() {
+  return { ...propose(demoText(sample)), demo: true };
+}
+function renderConversation() {
+  const chips = Object.entries(demos)
+    .map(
+      ([id, d]) =>
+        `<button data-sample="${id}" aria-pressed="${id === sample}" class="chip${id === sample ? ' active' : ''}">${esc(d.label)}</button>`,
+    )
+    .join('');
+  const bubbles = demos[sample].lines
+    .map(
+      ([name, body]) =>
+        `<div class="bubble-row ${name === '我' ? 'mine' : ''}"><span class="avatar" aria-label="${esc(name)}" title="${esc(name)}">${esc(name.slice(-1))}</span><div class="bubble">${esc(body)}</div></div>`,
+    )
+    .join('');
+  el('input-content').innerHTML =
+    `<div class="samples" role="group" aria-label="选择生活场景">${chips}</div><div class="conversation">${bubbles}</div>`;
+}
+function renderInput() {
+  if (mode === 'demo') return renderConversation();
+  const image = mode === 'image';
+  const field = fields[mode];
+  const upload = image
+    ? `<div class="upload">
+    <label for="upload">选择聊天截图</label><input id="upload" type="file" accept="image/*">
+    ${imageUrl ? `<img alt="聊天截图预览" src="${esc(imageUrl)}">` : ''}
+    <span id="ocr-state" role="status">${esc(imageStatus)}</span>
+    ${ocr ? '<button id="stop-ocr" class="minor">停止识别</button>' : ''}</div>`
+    : '';
+  el('input-content').innerHTML = `${upload}
+    <label class="field-label">${image ? '校对识别文字' : '聊天内容'}
+    <textarea id="source-text" maxlength="12000" ${image && ocr ? 'readonly' : ''} placeholder="小林：明晚七点，南门吃饭？&#10;我：好，我带上借的书。">${esc(field.value)}</textarea></label>
+    <p class="caption">用“我：”标记自己的话。相对日期按消息当天计算。</p>
+    <div class="input-options"><label class="field-label">消息日期<input type="date" id="base-date" value="${esc(field.date)}"></label>
+    <button id="clear-input" class="link-btn">清空输入</button></div>`;
+  el('source-text').oninput = (e) => {
+    field.value = e.target.value;
     invalidate();
-  }
+  };
+  el('base-date').onchange = (e) => {
+    field.date = e.target.value || isoDate();
+    e.target.value = field.date;
+    invalidate();
+  };
+  if (image) el('upload').onchange = (e) => readImage(e.target.files?.[0]);
+}
+function selectMode(next) {
+  invalidate();
+  mode = next;
   document
     .querySelectorAll('[data-mode]')
     .forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.mode === mode)));
   renderInput();
+  if (mode === 'demo') setDraft(sampleDraft());
+  else refreshActions();
 }
-function button(text, attrs = '', cls = 'minor') {
-  return '<button class="' + cls + '" ' + attrs + '>' + esc(text) + '</button>';
+function stopOCR() {
+  ocr?.abort();
+  ocr = null;
+  imageStatus = '识别已停止，可重新选择截图或手动输入。';
 }
-function displayInput() {
-  return (
-    '<label class="field-label">消息日期<input id="base-date" type="date" value="' +
-    esc(base) +
-    '"></label>'
-  );
-}
-function renderInput() {
-  const box = el('input-content');
-  if (mode === 'demo') {
-    box.innerHTML =
-      '<div class="samples">' +
-      Object.entries(demos)
-        .map(([id, d]) =>
-          button(
-            d.label,
-            'data-sample="' + id + '" aria-pressed="' + (sample === id) + '"',
-            'chip' + (id === sample ? ' active' : ''),
-          ),
-        )
-        .join('') +
-      '</div><div class="conversation">' +
-      demos[sample].lines
-        .map(
-          ([name, body]) =>
-            '<div class="bubble-row ' +
-            (name === '我' ? 'mine' : '') +
-            '"><span class="avatar" title="' +
-            esc(name) +
-            '">' +
-            esc(name.slice(-1)) +
-            '</span><div class="bubble">' +
-            esc(body) +
-            '</div></div>',
-        )
-        .join('') +
-      '</div>';
-  } else {
-    const img = mode === 'image';
-    box.innerHTML =
-      (img
-        ? '<div class="upload"><label for="upload">选择聊天截图</label><input id="upload" type="file" accept="image/*">' +
-          (imageUrl ? '<img alt="已选聊天截图预览" src="' + esc(imageUrl) + '">' : '') +
-          '<span id="ocr-state" role="status">在本机识别简体中文与英文，可在下方校对。</span></div>'
-        : '') +
-      '<label class="field-label">' +
-      (img ? '校对识别文字' : '聊天内容') +
-      '<textarea id="source-text" maxlength="12000" placeholder="小林：明晚七点，南门吃饭？&#10;我：好，我带上借的书。">' +
-      esc(img ? imageText : input) +
-      '</textarea></label>' +
-      '<p class="caption">用“我：”标记自己的话。相对日期按消息当天计算。</p>' +
-      displayInput();
-    el('source-text').addEventListener('input', (e) => {
-      if (img) imageText = e.target.value;
-      else input = e.target.value;
-      invalidate();
-    });
-    el('base-date').onchange = (e) => {
-      base = e.target.value || isoDate();
-      invalidate();
-    };
-    if (img) el('upload').onchange = (e) => recognize(e.target.files?.[0]);
+function clearInput() {
+  invalidate();
+  fields[mode] = { value: '', date: isoDate() };
+  if (mode === 'image') {
+    stopOCR();
+    if (imageUrl) URL.revokeObjectURL(imageUrl);
+    imageUrl = '';
+    imageStatus = '在本机识别简体中文与英文，可在下方校对。';
   }
+  renderInput();
+  refreshActions();
+  el('source-text').focus();
 }
-let ocrLibrary;
-function loadOCR() {
-  if (!ocrLibrary)
-    ocrLibrary = new Promise((ok, fail) => {
-      const s = document.createElement('script');
-      s.src = './assets/ocr/tesseract.min.js';
-      s.onload = ok;
-      s.onerror = () => {
-        ocrLibrary = null;
-        s.remove();
-        fail(Error('加载识别引擎失败。'));
-      };
-      document.head.append(s);
-    });
-  return ocrLibrary;
-}
-async function recognize(file) {
+async function readImage(file) {
   if (!file) return;
-  if (!file.type.startsWith('image/')) {
-    status('请选择图片文件。');
+  if (!file.type.startsWith('image/') || file.size > 12 * 1024 * 1024) {
+    status('请选择不超过 12 MB 的聊天截图。');
     return;
   }
-  if (file.size > 12 * 1024 * 1024) {
-    status('请选择小于 12 MB 的截图。');
-    return;
-  }
-  const id = ++recognize.version;
+  stopOCR();
+  const request = new AbortController();
+  ocr = request;
   if (imageUrl) URL.revokeObjectURL(imageUrl);
   imageUrl = URL.createObjectURL(file);
-  imageText = '';
+  fields.image.value = '';
+  imageStatus = '正在加载本地识别引擎…';
   invalidate();
   renderInput();
-  ocrBusy = true;
-  disabledButtons();
-  let worker;
-  const progress = (msg) => {
-    if (id === recognize.version && el('ocr-state')) el('ocr-state').textContent = msg;
-  };
+  const timeout = setTimeout(() => request.abort(), 90000);
   try {
-    progress('正在加载本地识别引擎…');
-    await loadOCR();
-    const root = new URL('./assets/ocr/', location.href).href;
-    worker = await window.Tesseract.createWorker('chi_sim+eng', 1, {
-      workerPath: root + 'worker.min.js',
-      corePath: root + 'tesseract-core-lstm.wasm.js',
-      langPath: root,
-      logger: (m) => {
-        if (m.status === 'recognizing text')
-          progress('正在识别 ' + Math.round(m.progress * 100) + '%');
-      },
-    });
-    const { data } = await worker.recognize(file);
-    if (id !== recognize.version) return;
-    imageText = data.text
-      .replace(/(?<=[\u3400-\u9fff]) +(?=[\u3400-\u9fff])/g, '')
-      .replace(/\s*([，。！？]) */g, '$1')
-      .trim();
-    if (mode === 'image') {
-      el('source-text').value = imageText;
-      progress(
-        imageText
-          ? '识别完成。请核对说话人和时间，再提取安排。'
-          : '未识别出文字，可换一张截图或手动输入。',
-      );
-    }
+    const progress = (p) => {
+      if (ocr !== request) return;
+      imageStatus = '正在识别 ' + p + '%';
+      if (mode === 'image') el('ocr-state').textContent = imageStatus;
+    };
+    const text = await recognize(file, request.signal, progress);
+    if (ocr !== request) return;
+    fields.image.value = text;
+    imageStatus = text
+      ? '识别完成。请核对说话人和时间。'
+      : '未识别出文字，可换一张截图或手动输入。';
   } catch {
-    progress('识别失败，可更换清晰截图，或直接在下方填写文字。');
+    if (ocr === request) imageStatus = '识别未完成，可换一张截图，或直接填写文字。';
   } finally {
-    if (worker) await worker.terminate();
-    if (id === recognize.version) {
-      ocrBusy = false;
-      disabledButtons();
+    clearTimeout(timeout);
+    if (ocr === request) {
+      ocr = null;
+      if (mode === 'image') renderInput();
+      refreshActions();
     }
   }
 }
-recognize.version = 0;
-function taskBoxes(tasks, label) {
-  return tasks.length
-    ? '<div class="field-label">' +
-        label +
-        '</div>' +
-        tasks
-          .map(
-            (t, i) =>
-              '<label class="task-check"><input type="checkbox" data-task-index="' +
-              i +
-              '" checked> ' +
-              esc(t) +
-              '</label>',
-          )
-          .join('')
-    : '';
-}
-function evidence(source) {
-  return (
-    '<details class="detail"><summary>查看依据原文</summary><p>' + esc(source) + '</p></details>'
-  );
-}
-function renderDraft() {
-  const d = draft,
-    box = el('draft');
-  el('draft-count').textContent =
-    d && ['create', 'update', 'cancel'].includes(d.type) ? '等待你确认' : '';
-  if (!d || d.type === 'none') {
-    const emptyTitle = savedSource ? '已记进「我的安排」' : d?.message || '等待提取安排';
-    box.innerHTML =
-      '<div class="empty draft-empty"><span class="empty-symbol" aria-hidden="true">' +
-      (savedSource ? '✓' : '☷') +
-      '</span><strong>' +
-      esc(emptyTitle) +
-      '</strong><span>' +
-      (savedSource
-        ? '可以继续输入后续消息，更新同一件事。'
-        : d
-          ? '也可以手动补全一张卡片。'
-          : '选择示例，或粘贴聊天后点击「提取安排」。') +
-      '</span>' +
-      (d ? button('手动整理', 'id="manual"') : '') +
-      '</div>';
+async function extract(target = '') {
+  if (mode === 'demo') {
+    if (!draft?.demo || draft.type !== 'create') setDraft(sampleDraft());
+    showDraft();
     return;
   }
-  if (d.type === 'choose') {
-    box.innerHTML =
-      '<div class="draft-content"><h3>要更新哪项安排？</h3><p class="caption">选中后可核对变更。</p>' +
-      d.options
-        .map((id) => {
-          const r = records.find((x) => x.id === id);
-          return r
-            ? button(
-                r.title + ' · ' + fmtDate(r.date) + ' ' + r.time,
-                'data-choose="' + esc(id) + '"',
-                'minor choice',
-              )
-            : '';
-        })
-        .join('') +
-      '</div>';
-    return;
-  }
-  const old = records.find((r) => r.id === d.target);
-  const change = d.type === 'update',
-    cancel = d.type === 'cancel',
-    kind = d.kind === 'tasks' ? '待办' : '日程';
-  const tag = cancel
-    ? '取消日程'
-    : change
-      ? '更新日程'
-      : d.tentative
-        ? '提议 · 待敲定'
-        : kind + '草稿';
-  let body =
-    '<div class="draft-content"><div class="draft-head"><span class="tag">' +
-    tag +
-    '</span>' +
-    (!cancel ? button(editing ? '收起编辑' : '编辑', 'id="edit"', 'link-btn') : '') +
-    '</div>';
-  if (editing && !cancel) {
-    body +=
-      '<div class="fields"><label class="wide">名称<input id="edit-title" maxlength="100" value="' +
-      esc(d.title) +
-      '"></label><label>日期<input id="edit-date" type="date" value="' +
-      esc(d.date) +
-      '"></label><label>时间<input id="edit-time" type="time" value="' +
-      esc(d.time) +
-      '"></label><label class="wide">地点<input id="edit-place" maxlength="100" value="' +
-      esc(d.place) +
-      '"></label><label class="wide">我的待办（每行一项）<textarea id="edit-tasks">' +
-      esc(d.tasks.join('\n')) +
-      '</textarea></label></div>';
-  } else {
-    body += '<h3>' + esc(d.title) + '</h3>';
-    if (!cancel && (d.kind !== 'tasks' || d.date || d.time || d.place))
-      body +=
-        '<div class="schedule-meta"><p><span>时间</span><b>' +
-        esc([fmtDate(d.date), d.time].filter(Boolean).join(' · ')) +
-        '</b></p>' +
-        (d.place ? '<p><span>地点</span><b>' + esc(d.place) + '</b></p>' : '') +
-        '</div>';
-    if (change && old) {
-      const diffs = [
-        ['日期', old.date, d.date],
-        ['时间', old.time, d.time],
-        ['地点', old.place, d.place],
-        ['名称', old.title, d.title],
-      ].filter(([, a, b]) => a !== b);
-      body +=
-        '<div class="change">' +
-        (diffs.length
-          ? diffs
-              .map(
-                ([k, a, b]) =>
-                  esc(k) +
-                  '：<del>' +
-                  esc(a || '待定') +
-                  '</del> → <b>' +
-                  esc(b || '待定') +
-                  '</b>',
-              )
-              .join('<br>')
-          : '保留现有时间和地点，核对下方待办。') +
-        '</div>';
-    }
-    if (cancel) body += '<div class="change">确认后移出有效日程。勾选仍要保留的待办。</div>';
-    body += taskBoxes(d.tasks, cancel ? '取消后保留' : '我的待办');
-  }
-  body +=
-    evidence(d.source) +
-    '<div class="draft-actions">' +
-    button('忽略草稿', 'id="dismiss"', 'link-btn') +
-    button(cancel ? '确认取消' : change ? '确认更新' : '确认添加', 'id="save"', 'primary') +
-    '</div></div>';
-  box.innerHTML = body;
-}
-function collect() {
-  const d = { ...draft, tasks: [...draft.tasks] };
-  if (el('edit-title')) {
-    d.title = el('edit-title').value;
-    d.date = el('edit-date').value;
-    d.time = el('edit-time').value;
-    d.place = el('edit-place').value;
-    d.tasks = el('edit-tasks')
-      .value.split('\n')
-      .map((t) => t.trim())
-      .filter(Boolean);
-  } else
-    d.tasks = d.tasks.filter(
-      (_, i) => el('draft').querySelector('[data-task-index="' + i + '"]')?.checked,
-    );
-  return d;
-}
-function saveRecords(next) {
-  try {
-    localStorage.setItem(key, JSON.stringify(next));
-    records = next;
-    renderSaved();
-    return true;
-  } catch {
-    notify('未能保存，请检查浏览器存储空间。');
-    return false;
-  }
-}
-function renderSaved() {
-  const active = records.filter((r) => r.active && r.kind === 'event'),
-    todos = records.flatMap((r) => r.tasks).filter((t) => !t.done);
-  el('nav-count').textContent = active.length + todos.length;
-  el('agenda-count').textContent = active.length + ' 项日程 · ' + todos.length + ' 项待办';
-  const box = el('saved');
-  if (!records.length) {
-    box.innerHTML =
-      '<div class="empty"><strong>还没有确认的安排</strong><span>确认第一张草稿后，可以在这里尝试改期和取消。</span></div>';
-    return;
-  }
-  box.innerHTML =
-    '<div class="agenda-list">' +
-    [...records]
-      .reverse()
-      .map((r) => {
-        const controls =
-          r.active && r.kind === 'event'
-            ? button('试试改期', 'data-follow="move"') + button('试试取消', 'data-follow="cancel"')
-            : '';
-        return (
-          '<article class="saved-card" data-record="' +
-          esc(r.id) +
-          '"><div class="agenda-head"><h3>' +
-          esc(r.title) +
-          '</h3><span class="tag">' +
-          (!r.active ? '日程已取消' : r.kind === 'tasks' ? '待办' : '已确认') +
-          '</span></div>' +
-          (r.kind === 'event'
-            ? '<p class="agenda-data">' +
-              esc([fmtDate(r.date), r.time, r.place].filter(Boolean).join(' · ')) +
-              '</p>'
-            : '') +
-          r.tasks
-            .map(
-              (t, i) =>
-                '<label class="task-check"><input type="checkbox" data-done="' +
-                i +
-                '" ' +
-                (t.done ? 'checked' : '') +
-                '> ' +
-                esc(t.text) +
-                '</label>',
-            )
-            .join('') +
-          '<div class="agenda-actions">' +
-          controls +
-          button('移除记录', 'data-remove="ask"', 'link-btn') +
-          '</div></article>'
-        );
-      })
-      .join('') +
-    '</div>';
-}
-async function extract(target = targetId) {
-  const text = currentText().trim();
+  const { value, date } = fields[mode];
+  const text = value.trim();
   if (!text) {
-    status('先输入一段对话。');
+    status('请先输入一段对话。');
     return;
   }
-  const request = ++generation;
-  busy = true;
-  disabledButtons();
-  status();
-  savedSource = '';
-  editing = false;
-  const local = propose(text, mode === 'demo' ? [] : records, base, target);
+  invalidate();
+  const local = propose(text, agenda.records, date, target);
+  if (!hasModel || local.blocked || target || !['none', 'create'].includes(local.type)) {
+    setDraft(local);
+    showDraft();
+    return;
+  }
+  const request = new AbortController();
+  extraction = request;
+  refreshActions();
+  const timeout = setTimeout(() => request.abort(), 35000);
   try {
-    if (model && !target && local.type !== 'choose' && !['update', 'cancel'].includes(local.type)) {
-      const res = await fetch('/api/extract', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text, base }),
-        signal: AbortSignal.timeout(35000),
-      });
-      if (!res.ok) throw Error();
-      const result = await res.json();
-      if (generation !== request) return;
-      draft =
+    const response = await fetch('/api/extract', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text, base: date }),
+      signal: request.signal,
+    });
+    if (!response.ok) throw Error();
+    const result = await response.json();
+    if (extraction === request)
+      setDraft(
         result.type === 'create'
           ? { ...result, source: text }
-          : { type: 'none', source: text, message: '这段对话还没有明确的行动。' };
-    } else draft = local;
+          : { type: 'none', message: '这段对话还没有明确的行动。' },
+      );
   } catch {
-    if (generation === request) {
-      draft = local;
-      status('模型暂时不可用，已切换到本地规则。');
+    if (extraction === request) {
+      setDraft(local);
+      status('模型暂时不可用，已用本地规则整理。');
     }
   } finally {
-    busy = false;
-    disabledButtons();
-    renderDraft();
-    if (generation === request && matchMedia('(max-width:650px)').matches)
-      document.querySelector('.draft-panel').scrollIntoView({ block: 'start' });
+    clearTimeout(timeout);
+    if (extraction === request) {
+      extraction = null;
+      refreshActions();
+      showDraft();
+    }
   }
 }
-document.addEventListener('click', (e) => {
+function collect() {
+  if (editing) {
+    for (const input of el('draft').querySelectorAll('input')) {
+      if (!input.reportValidity()) return null;
+    }
+    return {
+      ...draft,
+      title: el('edit-title').value,
+      date: el('edit-date').value,
+      time: el('edit-time').value,
+      place: el('edit-place').value,
+      tasks: el('edit-tasks')
+        .value.split('\n')
+        .map((t) => t.trim())
+        .filter(Boolean),
+    };
+  }
+  const selected = Array.from(
+    el('draft').querySelectorAll('[data-task-index]:checked'),
+    (box) => draft.tasks[Number(box.dataset.taskIndex)],
+  );
+  return { ...draft, tasks: selected };
+}
+async function saveDraft() {
+  const value = collect();
+  if (!value) return;
+  const saveButton = el('save');
+  saveButton.disabled = true;
+  let id = value.target;
+  try {
+    const changed = await agenda.update((latest) =>
+      applyDraft(latest, value, () => {
+        id = crypto.randomUUID();
+        return id;
+      }),
+    );
+    renderSaved();
+    const message = !changed
+      ? '这项安排已保存过'
+      : value.type === 'cancel'
+        ? '日程已取消'
+        : value.type === 'update'
+          ? '安排已更新'
+          : '已添加到我的安排';
+    if (el('save') === saveButton) {
+      setDraft(null, { message });
+      const card = cardById(id);
+      reveal(card || el('draft').querySelector('a'));
+    }
+    notify(message);
+  } catch (error) {
+    saveButton.disabled = false;
+    notify(error.message);
+  }
+}
+function openRecord(record, action) {
+  invalidate();
+  if (action === 'edit') {
+    setDraft(
+      {
+        type: 'update',
+        target: record.id,
+        revision: record.revision ?? 0,
+        title: record.title,
+        date: record.date,
+        time: record.time,
+        place: record.place,
+        kind: record.kind,
+        tasks: record.tasks.map((t) => t.text),
+      },
+      { edit: true },
+    );
+  } else if (record.demo) {
+    const source =
+      action === 'move'
+        ? '朋友：改到明天' + (record.time === '20:00' ? '晚上八点半' : '晚上八点') + '。'
+        : '朋友：临时有事，这次取消吧。';
+    setDraft({ ...propose(source, agenda.records, isoDate(), record.id), simulated: true });
+  } else {
+    setDraft({
+      type: 'cancel',
+      target: record.id,
+      revision: record.revision ?? 0,
+      title: record.title,
+      tasks: record.tasks.filter((t) => !t.done).map((t) => t.text),
+    });
+  }
+  showDraft();
+  if (editing) el('edit-title').focus({ preventScroll: true });
+}
+async function savedAction(b) {
+  const card = b.closest('[data-record]');
+  const record = agenda.records.find((r) => r.id === card.dataset.record);
+  if (!record) return;
+  switch (b.dataset.action) {
+    case 'export':
+      downloadCalendar(record);
+      break;
+    case 'remove':
+      card.querySelector('.agenda-actions').innerHTML =
+        '<span>移除这条记录和待办？</span><button class="minor" data-action="keep">保留</button><button class="minor remove" data-action="delete">确认移除</button>';
+      card.querySelector('[data-action=keep]').focus();
+      break;
+    case 'keep':
+      renderSaved();
+      reveal(cardById(record.id));
+      break;
+    case 'delete':
+      await agenda.update((latest) => changeRecord(latest, record, () => null));
+      if (draft?.target === record.id || draft?.type === 'choose') invalidate();
+      renderSaved();
+      notify('记录已移除');
+      break;
+    default:
+      openRecord(record, b.dataset.action);
+  }
+}
+document.addEventListener('click', async (e) => {
   const b = e.target.closest('button');
   if (!b) return;
   if (b.dataset.mode) {
-    activate(b.dataset.mode);
-    if (mode === 'demo') {
-      base = isoDate();
-      draft = propose(demoText(sample), [], base);
-      renderDraft();
-    }
+    if (mode !== b.dataset.mode) selectMode(b.dataset.mode);
     return;
   }
   if (b.dataset.sample) {
-    generation++;
     sample = b.dataset.sample;
-    targetId = '';
-    base = isoDate();
-    savedSource = '';
-    draft = propose(demoText(sample), [], base);
-    editing = false;
-    renderInput();
-    renderDraft();
+    selectMode('demo');
+    document.querySelector('[data-sample="' + sample + '"]').focus({ preventScroll: true });
     return;
   }
-  if (b.id === 'extract') {
-    extract();
-    return;
-  }
-  if (b.id === 'manual') {
-    draft = {
-      type: 'create',
-      kind: 'event',
-      source: currentText().trim(),
-      title: '',
-      date: '',
-      time: '',
-      place: '',
-      tasks: [],
-    };
-    editing = true;
-    renderDraft();
-    el('edit-title').focus();
-    return;
-  }
-  if (b.dataset.choose) {
-    targetId = b.dataset.choose;
-    extract(targetId);
-    return;
-  }
-  if (b.id === 'edit') {
-    draft = collect();
-    editing = !editing;
-    renderDraft();
-    return;
-  }
-  if (b.id === 'dismiss') {
-    invalidate();
-    notify('草稿已忽略');
-    return;
-  }
-  if (b.id === 'save') {
+  if (b.dataset.choose) return extract(b.dataset.choose);
+  if (b.dataset.action) {
     try {
-      const value = collect(),
-        latest = readRecords();
-      if (!saveRecords(applyDraft(latest, value))) return;
-      savedSource = value.source || 'manual';
-      draft = null;
-      targetId = '';
-      editing = false;
-      renderDraft();
-      notify(
-        value.type === 'cancel'
-          ? '日程已取消，待办已按选择保留'
-          : value.type === 'update'
-            ? '安排已更新'
-            : '已添加到我的安排',
+      await savedAction(b);
+    } catch (error) {
+      notify(error.message);
+    }
+    return;
+  }
+  switch (b.id) {
+    case 'extract':
+      return extract();
+    case 'clear-input':
+      return clearInput();
+    case 'stop-ocr':
+      stopOCR();
+      renderInput();
+      refreshActions();
+      break;
+    case 'manual':
+      setDraft(
+        {
+          type: 'create',
+          kind: 'event',
+          source: fields[mode]?.value || '',
+          title: '',
+          date: '',
+          time: '',
+          place: '',
+          tasks: [],
+        },
+        { edit: true },
       );
-    } catch (err) {
-      notify(err.message);
+      el('edit-title').focus();
+      break;
+    case 'edit': {
+      const value = collect();
+      if (!value) return;
+      setDraft(value, { edit: !editing });
+      if (editing) el('edit-title').focus();
+      else showDraft();
+      break;
     }
-    return;
-  }
-  const card = b.closest('[data-record]');
-  if (!card) return;
-  const r = records.find((item) => item.id === card.dataset.record);
-  if (!r) return;
-  if (b.dataset.follow) {
-    base = isoDate();
-    input =
-      b.dataset.follow === 'move'
-        ? '朋友：' + r.title + '改到明天' + (r.time === '20:00' ? '晚上八点半' : '晚上八点') + '。'
-        : '朋友：' + r.title + '取消，其他事情下次再办。';
-    activate('text');
-    targetId = r.id;
-    renderInput();
-    extract(r.id);
-    el('workspace').scrollIntoView({ block: 'start' });
-  }
-  if (b.dataset.remove === 'ask') {
-    b.dataset.remove = 'yes';
-    b.textContent = '确认移除';
-    return;
-  }
-  if (b.dataset.remove === 'yes') {
-    if (saveRecords(readRecords().filter((item) => item.id !== r.id))) {
+    case 'dismiss':
       invalidate();
-      notify('记录已移除');
-    }
+      notify('草稿已忽略');
+      break;
+    case 'save':
+      return saveDraft();
   }
 });
-el('saved').addEventListener('change', (e) => {
-  if (!e.target.hasAttribute('data-done')) return;
-  const id = e.target.closest('[data-record]').dataset.record,
-    i = Number(e.target.dataset.done);
-  const latest = readRecords(),
-    task = latest.find((r) => r.id === id)?.tasks[i];
-  if (task) {
-    task.done = e.target.checked;
-    saveRecords(latest);
+el('saved').addEventListener('change', async (e) => {
+  const checkbox = e.target;
+  if (!checkbox.hasAttribute('data-done')) return;
+  const id = checkbox.closest('[data-record]').dataset.record,
+    index = Number(checkbox.dataset.done);
+  const snapshot = agenda.records.find((r) => r.id === id);
+  const checked = checkbox.checked;
+  checkbox.disabled = true;
+  try {
+    await agenda.update((latest) =>
+      changeRecord(latest, snapshot, (r) => ({
+        ...r,
+        tasks: r.tasks.map((task, i) => (i === index ? { ...task, done: checked } : task)),
+      })),
+    );
+    renderSaved();
+    cardById(id)
+      ?.querySelector('[data-done="' + index + '"]')
+      ?.focus({ preventScroll: true });
+  } catch (error) {
+    checkbox.checked = !checked;
+    checkbox.disabled = false;
+    notify(error.message);
   }
 });
 window.addEventListener('storage', (e) => {
-  if (e.key === key) {
-    records = readRecords();
-    invalidate();
+  if (agenda.temporary || (e.key !== storageKey && e.key !== null)) return;
+  try {
+    agenda.reload();
     renderSaved();
+    if (draft?.type === 'choose') invalidate();
+    if (draft?.target) {
+      const saved = agenda.records.find((r) => r.id === draft.target);
+      if (!saved || (saved.revision ?? 0) !== draft.revision)
+        notify('原安排已在其他页面更改，请重新核对。');
+    }
+  } catch (error) {
+    notify(error.message);
   }
 });
 el('today').textContent = new Intl.DateTimeFormat('zh-CN', {
@@ -601,16 +471,19 @@ el('today').textContent = new Intl.DateTimeFormat('zh-CN', {
   day: 'numeric',
   weekday: 'long',
 }).format(new Date());
-renderInput();
-renderDraft();
+if (agenda.temporary) {
+  el('storage-state').textContent = '临时会话';
+  el('storage-warning').hidden = false;
+  el('storage-warning').textContent = '当前浏览器无法读取存储，新增安排会在关闭或刷新页面后清除。';
+}
+selectMode('demo');
 renderSaved();
-if (['localhost', '127.0.0.1', '[::1]'].includes(location.hostname))
+if (['localhost', '127.0.0.1', '[::1]'].includes(location.hostname)) {
   fetch('/api/status')
     .then((r) => (r.ok ? r.json() : null))
     .then((v) => {
-      if (v?.model) {
-        model = true;
-        el('engine-label').textContent = '本地服务 · 模型解析';
-      }
+      hasModel = Boolean(v?.model);
+      refreshActions();
     })
     .catch(() => {});
+}

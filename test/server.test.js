@@ -6,7 +6,8 @@ import { once } from 'node:events';
 import { fileURLToPath } from 'node:url';
 test('local model adapter returns validated JSON and handles a failed upstream', async (t) => {
   let upstreamFails = false,
-    received;
+    received,
+    modelDate = '2027-01-01';
   const provider = createServer(async (req, res) => {
     const chunks = [];
     for await (const chunk of req) chunks.push(chunk);
@@ -19,7 +20,7 @@ test('local model adapter returns validated JSON and handles a failed upstream',
       type: 'create',
       kind: 'event',
       title: '修理单车',
-      date: '2027-01-01',
+      date: modelDate,
       time: '09:30',
       place: '车行',
       tasks: ['带钥匙'],
@@ -48,13 +49,18 @@ test('local model adapter returns validated JSON and handles a failed upstream',
   const post = () =>
     fetch(origin + '/api/extract', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', Origin: origin },
       body: JSON.stringify(payload),
     });
   const draft = await (await post()).json();
   assert.equal(draft.title, '修理单车');
   assert.deepEqual(draft.tasks, ['带钥匙']);
   assert.equal(JSON.parse(received.messages[1].content).conversation, payload.text);
+  modelDate = '2027-02-29';
+  assert.equal((await post()).status, 502);
+  modelDate = '2027-01-01';
   upstreamFails = true;
   assert.equal((await post()).status, 502);
+  payload.base = '2026-02-30';
+  assert.equal((await post()).status, 400);
 });

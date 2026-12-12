@@ -3,6 +3,7 @@ import { createReadStream } from 'node:fs';
 import { stat } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { extname, resolve, sep } from 'node:path';
+import { validDate } from './docs/engine.js';
 const root = fileURLToPath(new URL('./docs/', import.meta.url));
 const host = '127.0.0.1',
   port = Number(process.env.PORT || 4173);
@@ -38,19 +39,23 @@ function sanitize(v) {
   )
     throw Error('Invalid draft');
   const short = (x, n) => (typeof x === 'string' ? x.trim().slice(0, n) : '');
-  const date = short(v.date, 10),
-    time = short(v.time, 5);
+  const date = typeof v.date === 'string' ? v.date.trim() : '',
+    time = typeof v.time === 'string' ? v.time.trim() : '';
+  if ((date && !validDate(date)) || (time && !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(time)))
+    throw Error('Invalid schedule');
+  const tasks = v.tasks
+    .map((t) => short(t, 100))
+    .filter(Boolean)
+    .slice(0, 16);
+  if (v.kind === 'tasks' && !tasks.length) throw Error('Empty task list');
   return {
     type: 'create',
     kind: v.kind,
     title: short(v.title, 100),
     place: short(v.place, 100),
-    date: /^\d{4}-\d{2}-\d{2}$/.test(date) && !isNaN(Date.parse(date)) ? date : '',
-    time: /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(time) ? time : '',
-    tasks: v.tasks
-      .map((t) => short(t, 100))
-      .filter(Boolean)
-      .slice(0, 16),
+    date,
+    time,
+    tasks,
     tentative: v.tentative === true,
   };
 }
@@ -63,7 +68,10 @@ const server = createServer(async (req, res) => {
       if (!enabled) return json(res, 503, { error: 'Model is not configured' });
       if (
         req.headers.origin &&
-        !['http://127.0.0.1:' + port, 'http://localhost:' + port].includes(req.headers.origin)
+        ![
+          'http://127.0.0.1:' + server.address().port,
+          'http://localhost:' + server.address().port,
+        ].includes(req.headers.origin)
       )
         return json(res, 403, { error: 'Local requests only' });
       if (!req.headers['content-type']?.startsWith('application/json'))
@@ -85,7 +93,7 @@ const server = createServer(async (req, res) => {
         typeof body?.text !== 'string' ||
         !body.text.trim() ||
         body.text.length > 12000 ||
-        !/^\d{4}-\d{2}-\d{2}$/.test(body.base)
+        !validDate(body.base)
       )
         return json(res, 400, { error: 'Invalid conversation' });
       const remote = await fetch(baseUrl.replace(/\/$/, '') + '/chat/completions', {

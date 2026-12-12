@@ -7,7 +7,7 @@
     <meta name="description" content="把聊天中的约定整理成可以确认、修改和追踪的日程与待办。" />
     <title>记得 · 生活安排助手</title>
     <link rel="icon" href="./mark.svg" type="image/svg+xml" />
-    <link rel="stylesheet" href="./style.css" />
+    <link rel="stylesheet" href="./style.css?v=1.1" />
   </head>
   <body>
     <header class="top">
@@ -25,8 +25,8 @@
       <section class="hero" aria-labelledby="hero-title">
         <div class="hero-copy">
           <div class="today" id="today"></div>
-          <h1 id="hero-title">把聊天里的约定，<br /><em>记下来。</em></h1>
-          <p>整理时间、地点和答应要做的事。计划有变，也能接着改。</p>
+          <h1 id="hero-title">把聊天里的约定，<wbr /><em>记下来。</em></h1>
+          <p>从对话中整理日程和待办，计划有变也能接着改。</p>
         </div>
         <div class="art" aria-hidden="true">
           <div class="art-grid"></div>
@@ -41,33 +41,34 @@
           <div class="check-sticker">✓</div>
         </div>
       </section>
+      <p id="storage-warning" role="status" hidden></p>
       <div class="workspace" id="workspace">
         <section class="panel input-panel" aria-labelledby="input-title">
           <div class="panel-title">
             <div>
               <span class="section-icon" aria-hidden="true">“</span>
-              <h2 id="input-title">对话输入</h2>
+              <h2 id="input-title">聊天记录</h2>
             </div>
           </div>
-          <div class="modes" aria-label="输入方式">
+          <div class="modes" role="group" aria-label="输入方式">
             <button data-mode="demo" aria-pressed="true">示例对话</button
             ><button data-mode="text" aria-pressed="false">粘贴文字</button
             ><button data-mode="image" aria-pressed="false">上传截图</button>
           </div>
           <div id="input-content"></div>
           <div class="input-footer">
-            <span id="engine-label">本地规则解析</span
-            ><button class="primary" id="extract">提取安排</button>
+            <span id="engine-label">在此设备上整理</span>
+            <button class="primary" id="extract">提取安排</button>
           </div>
           <div class="message" id="input-status" role="status"></div>
         </section>
-        <section class="panel draft-panel" aria-labelledby="draft-title">
+        <section class="panel draft-panel" aria-labelledby="draft-title" tabindex="-1">
           <div class="panel-title">
             <div>
               <span class="section-icon paper-icon" aria-hidden="true"></span>
-              <h2 id="draft-title">确认草稿</h2>
+              <h2 id="draft-title">安排草稿</h2>
             </div>
-            <span class="meta" id="draft-count"></span>
+            <span class="meta" id="draft-count" role="status"></span>
           </div>
           <div id="draft"></div>
         </section>
@@ -83,8 +84,8 @@
         <div id="saved"></div>
       </section>
     </main>
-    <footer><span>记得 JIDE</span><span>安排保存在当前浏览器</span></footer>
+    <footer><span>记得 JIDE</span><span id="storage-state">安排保存在当前浏览器</span></footer>
     <div id="toast" class="toast" role="status"></div>
-    <script type="module" src="./app.js"></script>
+    <script type="module" src="./app.js?v=1.1"></script>
   </body>
 </html>
